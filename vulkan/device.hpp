@@ -60,12 +60,10 @@ private:
 
     const std::vector<const char *> validationLayers = {"VK_LAYER_KHRONOS_validation"};
     const std::vector<const char *> deviceExtensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
-#define NDEBUG
-
 #ifdef NDEBUG
-    const bool enableValidationLayers = false;
+    bool enableValidationLayers = false;
 #else
-    const bool enableValidationLayers = true;
+    bool enableValidationLayers = true;
 #endif
     static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
         VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,

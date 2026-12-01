@@ -7,8 +7,8 @@
 #include <glm/glm.hpp>
 #include <vector>
 
-#define INDICES_TYPE uint16_t
-#define VK_INDEX_TYPE VK_INDEX_TYPE_UINT16
+#define INDICES_TYPE uint32_t
+#define VK_INDEX_TYPE VK_INDEX_TYPE_UINT32
 class Model
 {
 public:

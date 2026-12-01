@@ -5,7 +5,24 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
+#include <algorithm>
 #include <chrono>
+#include <filesystem>
+
+namespace
+{
+    std::string resolveShaderPath(const std::string &filename)
+    {
+        if (std::filesystem::exists(filename))
+            return filename;
+#ifdef SHADER_DIR
+        std::filesystem::path fallback = std::filesystem::path(SHADER_DIR) / filename;
+        if (std::filesystem::exists(fallback))
+            return fallback.string();
+#endif
+        return filename;
+    }
+}
 
 struct PushConstantData
 {
@@ -33,13 +50,21 @@ EngineApplication::EngineApplication()
         device,
         renderer.getSwapChainRenderPass(),
         pipelineLayout,
-        "vert.spv",
-        "frag.spv");
+        resolveShaderPath("vert.spv"),
+        resolveShaderPath("frag.spv"));
     swapChainExtent = renderer.getSwapChainExtent();
 }
 
 EngineApplication::~EngineApplication()
 {
+    daemon_running.store(false, std::memory_order_release);
+    if (daemon.joinable())
+        daemon.join();
+    vkDeviceWaitIdle(device.getDevice());
+
+    model.reset();
+    pipeline.reset();
+
     for (size_t i = 0; i < SwapChain::MAX_FRAMES_IN_FLIGHT; i++)
     {
         vkDestroyBuffer(device.getDevice(), uniformBuffers[i], nullptr);
@@ -47,73 +72,85 @@ EngineApplication::~EngineApplication()
     }
     vkDestroyDescriptorPool(device.getDevice(), descriptorPool, nullptr);
     vkDestroyDescriptorSetLayout(device.getDevice(), descriptorSetLayout, nullptr);
-    daemon_running = false;
-    daemon.join();
 }
 void EngineApplication::run()
 {
-    daemon_running = true;
+    daemon_running.store(true, std::memory_order_release);
     daemon = std::thread(&EngineApplication::daemon_run, this);
 }
-void EngineApplication::daemon_run()
+void EngineApplication::renderFrame()
 {
-    using namespace std;
-    using namespace chrono;
+    glfwPollEvents();
+    if (!model)
+        return;
 
-    const glm::vec3 camera_pos = {0.5f, 0.5f, 0.5f};
-    const glm::vec3 light_pos = {0.0f, 0.0f, 1.5f};
+    const glm::vec3 camera_pos = {1.15f, 0.75f, 0.65f};
+    const glm::vec3 light_pos = {0.5f, 0.5f, 2.0f};
     UniformBufferObject ubo{};
 
-    ubo.view = glm::lookAt(camera_pos, glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    ubo.view = glm::lookAt(camera_pos, glm::vec3(0.08f, 0.20f, -0.15f), glm::vec3(0.0f, 0.0f, 1.0f));
     ubo.proj = glm::perspective(glm::radians(45.0f), swapChainExtent.width / (float)swapChainExtent.height, 0.1f, 10.0f);
     ubo.proj[1][1] *= -1;
     ubo.cameraPos = camera_pos;
     ubo.lightPos = light_pos;
 
-    while ((!window.shouldClose()) && daemon_running)
+    std::vector<glm::mat4> localPose;
     {
-        // auto start = std::chrono::steady_clock::now();
-        glfwPollEvents();
-        if (auto commandBuffer = renderer.beginFrame())
+        std::lock_guard<std::mutex> lock(m);
+        localPose = pose;
+    }
+
+    if (auto commandBuffer = renderer.beginFrame())
+    {
+        int frameIndex = renderer.getFrameIndex();
+        memcpy(uniformBuffersMapped[frameIndex], &ubo, sizeof(ubo));
+        renderer.beginSwapChainRenderPass(commandBuffer);
+        pipeline->bind(commandBuffer);
+        model->bind(commandBuffer);
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1,
+                                &descriptorSets[frameIndex], 0, nullptr);
+
+        const uint32_t drawCount = std::min<uint32_t>(
+            objCount,
+            static_cast<uint32_t>(std::min(localPose.size(), drawRanges.size())));
+        for (uint32_t i = 0; i < drawCount; i++)
         {
-            int frameIndex = renderer.getFrameIndex();
-            memcpy(uniformBuffersMapped[frameIndex], &ubo, sizeof(ubo));
-            renderer.beginSwapChainRenderPass(commandBuffer);
-            pipeline->bind(commandBuffer);
-            model->bind(commandBuffer);
-            vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1,
-                                    &descriptorSets[frameIndex], 0, nullptr);
-            {
-                // std::lock_guard<std::mutex> lock(m);
-                for (int i = 0; i < objCount; i++)
-                {
+            if (drawRanges[i].indexCount == 0)
+                continue;
+            PushConstantData push{};
+            push.model = localPose[i];
 
-                    PushConstantData push{};
-                    push.model = pose[i];
-
-                    vkCmdPushConstants(commandBuffer,
-                                       pipelineLayout,
-                                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                       0,
-                                       sizeof(PushConstantData),
-                                       &push);
-                    model->draw(commandBuffer, 36, 36 * i);
-                }
-
-                model->draw(commandBuffer, 6, 36 * objCount);
-                model->draw(commandBuffer, 6, 36 * objCount + 6);
-                model->draw(commandBuffer, 6, 36 * objCount + 12);
-            }
-
-            renderer.endSwapChainRenderPass(commandBuffer);
-            renderer.endFrame();
+            vkCmdPushConstants(commandBuffer,
+                               pipelineLayout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0,
+                               sizeof(PushConstantData),
+                               &push);
+            model->draw(commandBuffer, drawRanges[i].indexCount, drawRanges[i].firstIndex);
         }
-        // auto end = steady_clock::now();
-        // auto duration = duration_cast<microseconds>(end - start);
 
-        // cout << "花费了"
-        //      << double(duration.count()) * microseconds::period::num / microseconds::period::den
-        //      << "秒" << endl;
+        PushConstantData axisPush{};
+        axisPush.model = glm::mat4(1.0f);
+        vkCmdPushConstants(commandBuffer,
+                           pipelineLayout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0,
+                           sizeof(PushConstantData),
+                           &axisPush);
+
+        model->draw(commandBuffer, 6, axisFirstIndex);
+        model->draw(commandBuffer, 6, axisFirstIndex + 6);
+        model->draw(commandBuffer, 6, axisFirstIndex + 12);
+
+        renderer.endSwapChainRenderPass(commandBuffer);
+        renderer.endFrame();
+    }
+}
+void EngineApplication::daemon_run()
+{
+    while ((!window.shouldClose()) && daemon_running.load(std::memory_order_acquire))
+    {
+        renderFrame();
     }
 
     vkDeviceWaitIdle(device.getDevice());
@@ -121,30 +158,35 @@ void EngineApplication::daemon_run()
 
 void EngineApplication::update(std::vector<Engine::Matrix<float, 4, 4>> &mpose)
 {
-    for (int i = 0; i < mpose.size(); i++)
+    std::lock_guard<std::mutex> lock(m);
+    const size_t n = std::min<size_t>(mpose.size(), pose.size());
+    for (size_t i = 0; i < n; i++)
         pose[i] = glm::transpose(glm::make_mat4(mpose[i].data));
-    for (int i = mpose.size(); i < objCount; i++)
-        pose[i] = glm::mat4(1);
+    for (size_t i = n; i < pose.size(); i++)
+        pose[i] = glm::mat4(1.0f);
 }
 void EngineApplication::loadWorld(const std::vector<Engine::Link *> links)
 {
     std::vector<Model::Vertex> vertices;
     std::vector<INDICES_TYPE> indices;
-    objCount = links.size();
-    pose.reserve(links.size());
-    offset.reserve(links.size() + 1);
-    offset[0] = 0;
-    for (int i = 0; i < links.size(); i++)
+    std::vector<DrawRange> ranges;
+    ranges.reserve(links.size());
+
+    for (size_t i = 0; i < links.size(); i++)
     {
         std::vector<Model::Vertex> vert;
         std::vector<INDICES_TYPE> ind;
-        parseLink(links[i], vert, ind, offset[i]);
-        offset[i + 1] = offset[i] + vert.size();
+        const uint32_t firstIndex = static_cast<uint32_t>(indices.size());
+        const uint32_t vertexOffset = static_cast<uint32_t>(vertices.size());
+        parseLink(links[i], vert, ind, vertexOffset);
         vertices.insert(vertices.end(), vert.begin(), vert.end());
         indices.insert(indices.end(), ind.begin(), ind.end());
+        ranges.push_back(DrawRange{firstIndex, static_cast<uint32_t>(ind.size())});
     }
+
+    const uint32_t axisStart = static_cast<uint32_t>(indices.size());
     // y axis
-    int bias = vertices.size();
+    INDICES_TYPE bias = static_cast<INDICES_TYPE>(vertices.size());
     vertices.push_back({{0, 0, 0}, {0, 1, 0}, {0, 0, 1}});
     vertices.push_back({{LINE_WIDTH, 0, 0}, {0, 1, 0}, {0, 0, 1}});
     vertices.push_back({{0, 0.5, 0}, {0, 1, 0}, {0, 0, 1}});
@@ -157,7 +199,7 @@ void EngineApplication::loadWorld(const std::vector<Engine::Link *> links)
     indices.push_back(bias + 2);
 
     // x axis
-    bias = vertices.size();
+    bias = static_cast<INDICES_TYPE>(vertices.size());
     vertices.push_back({{0, 0, 0}, {1, 0, 0}, {0, 0, 1}});
     vertices.push_back({{0, LINE_WIDTH, 0}, {1, 0, 0}, {0, 0, 1}});
     vertices.push_back({{0.5, 0, 0}, {1, 0, 0}, {0, 0, 1}});
@@ -170,7 +212,7 @@ void EngineApplication::loadWorld(const std::vector<Engine::Link *> links)
     indices.push_back(bias + 1);
 
     // z axis
-    bias = vertices.size();
+    bias = static_cast<INDICES_TYPE>(vertices.size());
     vertices.push_back({{0, 0, 0}, {0, 0, 1}, {1, 0, 0}});
     vertices.push_back({{0, LINE_WIDTH, 0}, {0, 0, 1}, {1, 0, 0}});
     vertices.push_back({{0, 0, 0.5}, {0, 0, 1}, {1, 0, 0}});
@@ -181,6 +223,14 @@ void EngineApplication::loadWorld(const std::vector<Engine::Link *> links)
     indices.push_back(bias + 1);
     indices.push_back(bias + 3);
     indices.push_back(bias + 2);
+
+    {
+        std::lock_guard<std::mutex> lock(m);
+        objCount = static_cast<uint32_t>(links.size());
+        pose.assign(links.size(), glm::mat4(1.0f));
+        drawRanges = std::move(ranges);
+        axisFirstIndex = axisStart;
+    }
 
     model = std::make_unique<Model>(device, vertices, indices);
 }
@@ -290,43 +340,61 @@ void EngineApplication::createDescriptorPool()
     }
 }
 
-void EngineApplication::parseLink(Engine::Link *link, std::vector<Model::Vertex> &vertices, std::vector<INDICES_TYPE> &indices, uint32_t offset)
+void EngineApplication::parseLink(Engine::Link *link,
+                                  std::vector<Model::Vertex> &vertices,
+                                  std::vector<INDICES_TYPE> &indices,
+                                  uint32_t vertexOffset)
 {
-    std::vector<Engine::Vector3f> c = link->fget_corners();
-
-    for (int i : {0, 1, 2, 3})
-        vertices.push_back({{c[i][0], c[i][1], c[i][2]}, {1.0f, 1.0f, 1.0f}, {1, 0, 0}});
-
-    for (int i : {4, 5, 6, 7})
-        vertices.push_back({{c[i][0], c[i][1], c[i][2]}, {1.0f, 1.0f, 1.0f}, {-1, 0, 0}});
-
-    for (int i : {0, 1, 4, 5})
-        vertices.push_back({{c[i][0], c[i][1], c[i][2]}, {1.0f, 1.0f, 1.0f}, {0, -1, 0}});
-
-    for (int i : {2, 3, 6, 7})
-        vertices.push_back({{c[i][0], c[i][1], c[i][2]}, {1.0f, 1.0f, 1.0f}, {0, 1, 0}});
-
-    for (int i : {0, 2, 4, 6})
-        vertices.push_back({{c[i][0], c[i][1], c[i][2]}, {1.0f, 1.0f, 1.0f}, {0, 0, 1}});
-
-    for (int i : {1, 3, 5, 7})
-        vertices.push_back({{c[i][0], c[i][1], c[i][2]}, {1.0f, 1.0f, 1.0f}, {0, 0, -1}});
-
-    indices = {
-        // face 0
-        0, 1, 2, 2, 1, 3,
-        // face 1
-        5, 4, 6, 7, 5, 6,
-        // face 2
-        8, 10, 9, 9, 10, 11,
-        // face 3
-        12, 13, 14, 13, 15, 14,
-        // face 4
-        16, 17, 18, 18, 17, 19,
-        // face 5
-        20, 22, 21, 21, 22, 23};
-    for (int i = 0; i < indices.size(); i++)
+    const auto &meshes = link->get_render_meshes();
+    for (const auto &mesh : meshes)
     {
-        indices[i] += offset;
+        const glm::vec3 color(mesh.color[0], mesh.color[1], mesh.color[2]);
+        const bool hasSmoothNormals = (!mesh.normals.empty() && mesh.normals.size() == mesh.vertices.size());
+
+        if (hasSmoothNormals)
+        {
+            const uint32_t baseVertex = vertexOffset + static_cast<uint32_t>(vertices.size());
+            for (size_t i = 0; i < mesh.vertices.size(); ++i)
+            {
+                const auto &v = mesh.vertices[i];
+                const auto &n = mesh.normals[i];
+                vertices.push_back({
+                    glm::vec3(static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2])),
+                    color,
+                    glm::vec3(static_cast<float>(n[0]), static_cast<float>(n[1]), static_cast<float>(n[2]))});
+            }
+            for (const auto &tri : mesh.tInd)
+            {
+                indices.push_back(baseVertex + static_cast<INDICES_TYPE>(tri[0]));
+                indices.push_back(baseVertex + static_cast<INDICES_TYPE>(tri[1]));
+                indices.push_back(baseVertex + static_cast<INDICES_TYPE>(tri[2]));
+            }
+        }
+        else
+        {
+            for (const auto &tri : mesh.tInd)
+            {
+                const auto &v0 = mesh.vertices[tri[0]];
+                const auto &v1 = mesh.vertices[tri[1]];
+                const auto &v2 = mesh.vertices[tri[2]];
+
+                const glm::vec3 p0(static_cast<float>(v0[0]), static_cast<float>(v0[1]), static_cast<float>(v0[2]));
+                const glm::vec3 p1(static_cast<float>(v1[0]), static_cast<float>(v1[1]), static_cast<float>(v1[2]));
+                const glm::vec3 p2(static_cast<float>(v2[0]), static_cast<float>(v2[1]), static_cast<float>(v2[2]));
+
+                glm::vec3 faceNormal = glm::cross(p1 - p0, p2 - p0);
+                const float len = glm::length(faceNormal);
+                faceNormal = (len > 1e-7f) ? (faceNormal / len) : glm::vec3(0.0f, 0.0f, 1.0f);
+
+                const uint32_t baseVertex = vertexOffset + static_cast<uint32_t>(vertices.size());
+                vertices.push_back({p0, color, faceNormal});
+                vertices.push_back({p1, color, faceNormal});
+                vertices.push_back({p2, color, faceNormal});
+
+                indices.push_back(baseVertex + 0);
+                indices.push_back(baseVertex + 1);
+                indices.push_back(baseVertex + 2);
+            }
+        }
     }
 }

@@ -30,10 +30,17 @@ add_custom_target(CompileShaders ALL
     DEPENDS ${GRAPHICS_SPIRV_VERT} ${GRAPHICS_SPIRV_FRAG}
 )
 
+add_dependencies(vulkanapp CompileShaders)
+
+target_compile_definitions(vulkanapp PRIVATE
+    SHADER_DIR="${SHADER_OUT_DIR}"
+)
+
 target_include_directories(vulkanapp PRIVATE .
                     "${PROJECT_SOURCE_DIR}/base/inc"
                     "${PROJECT_SOURCE_DIR}/visualize/render"
-					"${PROJECT_SOURCE_DIR}/base/matrix")
+					"${PROJECT_SOURCE_DIR}/base/matrix"
+                    "${PROJECT_SOURCE_DIR}/collision/Broadphase")
 
 target_link_libraries(vulkanapp PRIVATE
     Vulkan::Vulkan

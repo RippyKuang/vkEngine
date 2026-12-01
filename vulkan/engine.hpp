@@ -1,8 +1,10 @@
+#pragma once
 #include "device.hpp"
 #include "swap_chain.hpp"
 #include "pipeline.hpp"
 #include "model.hpp"
 #include "items.h"
+#include <atomic>
 #include <memory>
 #include <array>
 #include <thread>
@@ -19,12 +21,14 @@ public:
     EngineApplication(const EngineApplication &) = delete;
     EngineApplication &operator=(const EngineApplication &) = delete;
     void run();
+    bool shouldClose() { return window.shouldClose(); }
+    void renderFrame();
     void update(std::vector<Engine::Matrix<float, 4, 4>> &pose);
     void loadWorld(const std::vector<Engine::Link *>);
 
 private:
     std::thread daemon;
-    bool daemon_running = false;
+    std::atomic<bool> daemon_running{false};
     std::mutex m;
     Window window{WIDTH, HEIGHT, "vkEngine"};
     Device device{window};
@@ -43,8 +47,14 @@ private:
     std::vector<VkDeviceMemory> uniformBuffersMemory;
     std::vector<glm::mat4> pose;
     std::vector<void *> uniformBuffersMapped;
-    std::vector<uint32_t> offset; 
-    uint32_t objCount = 0; 
+    struct DrawRange
+    {
+        uint32_t firstIndex = 0;
+        uint32_t indexCount = 0;
+    };
+    std::vector<DrawRange> drawRanges;
+    uint32_t axisFirstIndex = 0;
+    uint32_t objCount = 0;
 
 
     void createDescriptorSetLayout();

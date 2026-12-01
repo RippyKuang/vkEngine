@@ -1,5 +1,7 @@
 #pragma once
 #include "matrix.h"
+#include <cmath>
+#include <stdexcept>
 #include <type_traits>
 
 namespace Engine
@@ -39,12 +41,70 @@ namespace Engine
         int cols;
         T *data;
         using value_type = T;
+
+        DynamicMatrix() : rows(0), cols(0), data(nullptr) {}
+
         DynamicMatrix(int r, int c) : rows(r), cols(c)
         {
-            data = (T *)malloc(rows * cols * sizeof(T));
+            data = (rows * cols > 0) ? new T[rows * cols]() : nullptr;
         }
 
-        Point2i get_size()
+        DynamicMatrix(const DynamicMatrix &other) : rows(other.rows), cols(other.cols)
+        {
+            if (rows * cols > 0 && other.data != nullptr)
+            {
+                data = new T[rows * cols]();
+                for (int i = 0; i < rows * cols; i++)
+                    data[i] = other.data[i];
+            }
+            else
+            {
+                data = nullptr;
+            }
+        }
+
+        DynamicMatrix(DynamicMatrix &&other) noexcept : rows(other.rows), cols(other.cols), data(other.data)
+        {
+            other.rows = 0;
+            other.cols = 0;
+            other.data = nullptr;
+        }
+
+        DynamicMatrix &operator=(const DynamicMatrix &other)
+        {
+            if (this == &other)
+                return *this;
+            delete[] data;
+            rows = other.rows;
+            cols = other.cols;
+            if (rows * cols > 0 && other.data != nullptr)
+            {
+                data = new T[rows * cols]();
+                for (int i = 0; i < rows * cols; i++)
+                    data[i] = other.data[i];
+            }
+            else
+            {
+                data = nullptr;
+            }
+            return *this;
+        }
+
+        DynamicMatrix &operator=(DynamicMatrix &&other) noexcept
+        {
+            if (this == &other)
+                return *this;
+            delete[] data;
+            rows = other.rows;
+            cols = other.cols;
+            data = other.data;
+            other.rows = 0;
+            other.cols = 0;
+            other.data = nullptr;
+            return *this;
+        }
+
+        Point2i get_size() const
         {
             int r = 0, c = 0;
             for (int i = 0; i < this->cols; i++)
@@ -54,35 +114,36 @@ namespace Engine
             return Point2i(r, c);
         }
 
-        find_type<T>::type at(int row, int col)
+        typename find_type<T>::type at(int row, int col) const
         {
             int target_row = 0, target_col = 0;
             for (int i = 0; i < this->rows; i++)
             {
-                if (row < data[i].get_size()[0])
+                const int block_rows = data[i * this->cols].get_size()[0];
+                if (row < block_rows)
                 {
                     target_row = i;
                     break;
                 }
-                row -= data[i].get_size()[0];
+                row -= block_rows;
             }
             for (int j = 0; j < this->cols; j++)
             {
-                if (col < data[j].get_size()[1])
+                const int block_cols = data[j].get_size()[1];
+                if (col < block_cols)
                 {
                     target_col = j;
                     break;
                 }
-                col -= data[j].get_size()[1];
+                col -= block_cols;
             }
             return data[this->cols * target_row + target_col].at(row, col);
         }
 
         void custom_free()
         {
-            for (int i = 0; i < rows * cols; i++)
-                data[i].custom_free();
-            free(data);
+            delete[] data;
+            data = nullptr;
         }
 
         ~DynamicMatrix()
@@ -90,19 +151,16 @@ namespace Engine
             this->custom_free();
         }
 
-        DynamicMatrix<typename find_type<T>::type> dense()
+        DynamicMatrix<typename find_type<T>::type> dense() const
         {
             Point2i size = this->get_size();
             using Type = typename find_type<T>::type;
-            Type *new_data = (Type *)malloc(rows * cols * sizeof(Type));
-            for (int i = 0; i < rows; i++)
-                for (int j = 0; j < cols; j++)
-                    new_data[i * cols + j] = this->at(i, j);
-
             DynamicMatrix<Type> dense_matrix(size[0], size[1]);
-            free(dense_matrix.data);
-            dense_matrix.data = new_data;
-            return std::move(dense_matrix);
+            for (int i = 0; i < size[0]; i++)
+                for (int j = 0; j < size[1]; j++)
+                    dense_matrix.data[i * size[1] + j] = this->at(i, j);
+
+            return dense_matrix;
         }
     };
 
@@ -113,25 +171,47 @@ namespace Engine
         int cols;
         Type *data;
         using value_type = Type;
+
+        DynamicMatrix() : rows(0), cols(0), data(nullptr) {}
+
         DynamicMatrix(int r, int c) : rows(r), cols(c)
         {
-            data = (Type *)malloc(rows * cols * sizeof(Type));
-            memset(data, 0, rows * cols * sizeof(Type));
+            if (rows * cols > 0)
+            {
+                data = (Type *)malloc(rows * cols * sizeof(Type));
+                memset(data, 0, rows * cols * sizeof(Type));
+            }
+            else
+            {
+                data = nullptr;
+            }
         }
 
-        template <int rows, int cols>
-        DynamicMatrix(Matrix<Type, rows, cols> x) : rows(rows), cols(cols)
+        template <int r, int c>
+        DynamicMatrix(const Matrix<Type, r, c> &x) : rows(r), cols(c)
         {
             data = (Type *)malloc(rows * cols * sizeof(Type));
             for (int i = 0; i < rows * cols; i++)
                 data[i] = x[i];
         }
 
-        DynamicMatrix(DynamicMatrix<Type> &&m)
+        DynamicMatrix(const DynamicMatrix<Type> &m) : rows(m.rows), cols(m.cols)
         {
-            this->rows = m.rows;
-            this->cols = m.cols;
-            this->data = m.data;
+            if (rows * cols > 0 && m.data != nullptr)
+            {
+                data = (Type *)malloc(rows * cols * sizeof(Type));
+                memcpy(data, m.data, rows * cols * sizeof(Type));
+            }
+            else
+            {
+                data = nullptr;
+            }
+        }
+
+        DynamicMatrix(DynamicMatrix<Type> &&m) noexcept : rows(m.rows), cols(m.cols), data(m.data)
+        {
+            m.rows = 0;
+            m.cols = 0;
             m.data = nullptr;
         }
 
@@ -150,24 +230,45 @@ namespace Engine
         template <typename... Args>
         DynamicMatrix(const Type &t, const Args &...rest) : rows(1), cols(sizeof...(rest) + 1)
         {
-
             this->data = (Type *)malloc((sizeof...(rest) + 1) * sizeof(Type));
             this->data[0] = t;
             _impl_args(1, rest...);
         }
 
-        template <typename _T, typename = typename std::enable_if<is_instantiation_of<_T, DynamicMatrix>::value>::type>
-        DynamicMatrix &operator=(_T &&b)
+        DynamicMatrix &operator=(const DynamicMatrix<Type> &b)
         {
+            if (this == &b)
+                return *this;
+            free(this->data);
+            this->rows = b.rows;
+            this->cols = b.cols;
+            if (rows * cols > 0 && b.data != nullptr)
+            {
+                this->data = (Type *)malloc(rows * cols * sizeof(Type));
+                memcpy(this->data, b.data, rows * cols * sizeof(Type));
+            }
+            else
+            {
+                this->data = nullptr;
+            }
+            return *this;
+        }
 
+        DynamicMatrix &operator=(DynamicMatrix<Type> &&b) noexcept
+        {
+            if (this == &b)
+                return *this;
+            free(this->data);
             this->data = b.data;
             this->rows = b.rows;
             this->cols = b.cols;
+            b.rows = 0;
+            b.cols = 0;
             b.data = nullptr;
             return *this;
         }
 
-        Point2i get_size()
+        Point2i get_size() const
         {
             return Point2i(rows, cols);
         }
@@ -179,17 +280,17 @@ namespace Engine
             return std::move(*this);
         }
 
-        DynamicMatrix<Type> T()
+        DynamicMatrix<Type> T() const
         {
             DynamicMatrix<Type> m(cols, rows);
             for (int r = 0; r < cols; r++)
                 for (int c = 0; c < rows; c++)
                     m.data[r * rows + c] = this->data[c * cols + r];
 
-            return std::move(m);
+            return m;
         }
 
-        Type at(int row, int col)
+        Type at(int row, int col) const
         {
             return data[row * cols + col];
         }
@@ -197,6 +298,7 @@ namespace Engine
         void custom_free()
         {
             free(data);
+            data = nullptr;
         }
 
         ~DynamicMatrix()
@@ -204,10 +306,10 @@ namespace Engine
             this->custom_free();
         }
 
-        DynamicMatrix<Type>  operator*(DynamicMatrix<Type> &b)
+        DynamicMatrix<Type> operator*(const DynamicMatrix<Type> &b) const
         {
             assert(this->cols == b.rows);
-            auto res = DynamicMatrix<Type>(rows,b.cols);
+            auto res = DynamicMatrix<Type>(rows, b.cols);
             for (int m = 0; m < rows; m++)
                 for (int s = 0; s < b.cols; s++)
                 {
@@ -219,7 +321,7 @@ namespace Engine
         }
     };
 
-    inline void solve(DynamicMatrix<double> A, DynamicMatrix<double> b, DynamicMatrix<double> &x)
+    inline void solve(const DynamicMatrix<double> &A, const DynamicMatrix<double> &b, DynamicMatrix<double> &x)
     {
         int n = A.rows;
         if (A.cols != n || b.cols != 1 || b.rows != n)

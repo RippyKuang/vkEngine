@@ -25,7 +25,7 @@ namespace Engine
         _Scalar *data;
         friend inline Matrix<double, 6, 1> operator+(Matrix<double, 6, 1> &a, Matrix<double, 6, 1> &&b);
         friend inline Matrix<double, 6, 1> operator+(Matrix<double, 6, 1> &a, Matrix<double, 6, 1> &b);
-        friend inline Matrix<double, 6, 1> operator*(Matrix<double, 6, 6> &a, Matrix<double, 6, 1> &b);
+        friend inline Matrix<double, 6, 1> operator*(const Matrix<double, 6, 6> &a, const Matrix<double, 6, 1> &b);
         Matrix(_Scalar *p) : data(p)
         {
         }
@@ -96,7 +96,7 @@ namespace Engine
         template <typename... Args>
         Matrix(const _Scalar &t, const Args &...rest)
         {
-            this->data = (_Scalar *)malloc((_Rows * _Cols) * sizeof...(rest) * sizeof(_Scalar));
+            this->data = (_Scalar *)malloc((_Rows * _Cols) * sizeof(_Scalar));
             this->data[0] = t;
             _impl_args(1, rest...);
         }
@@ -174,11 +174,17 @@ namespace Engine
         }
         void operator=(const Matrix &b)
         {
+            if (this == &b)
+                return;
+            if (!this->data)
+                this->data = (_Scalar *)malloc((_Rows * _Cols) * sizeof(_Scalar));
             for (int i = 0; i < _Rows * _Cols; i++)
                 this->data[i] = b[i];
         }
         void operator=(Matrix &&b)
         {
+            if (this == &b)
+                return;
             if (this->data)
                 free(this->data);
             this->data = b.data;
@@ -190,7 +196,7 @@ namespace Engine
             memcpy(this->data, b.data, sizeof(_Scalar) * _Rows * _Cols);
         }
         template <typename T1, int _bRow, int _bCol>
-        Matrix<T1, _Rows, _bCol> operator*(const Matrix<T1, _bRow, _bCol> &b)
+        Matrix<T1, _Rows, _bCol> operator*(const Matrix<T1, _bRow, _bCol> &b) const
         {
             assert(_Cols == _bRow);
             Matrix<T1, _Rows, _bCol> res;
@@ -205,7 +211,7 @@ namespace Engine
         }
 
         template <typename T1, int _bRow, int _bCol>
-        Matrix<T1, _Rows, _bCol> operator^(const Matrix<T1, _bRow, _bCol> &b) const
+        Matrix<T1, _Cols, _bCol> operator^(const Matrix<T1, _bRow, _bCol> &b) const
         {
             assert(_Rows == _bRow);
             Matrix<T1, _Cols, _bCol> res;
@@ -317,7 +323,7 @@ namespace Engine
         return m;
     }
 
-    inline Matrix<double, 6, 1> operator*(Matrix<double, 6, 6> &a, Matrix<double, 6, 1> &b)
+    inline Matrix<double, 6, 1> operator*(const Matrix<double, 6, 6> &a, const Matrix<double, 6, 1> &b)
     {
         Matrix<double, 6, 1> res;
         const double *pa = a.data;
@@ -341,7 +347,7 @@ namespace Engine
         return res;
     }
 
-    inline Matrix<double, 1, 1> operator*(Matrix<double, 1, 6> &a, Matrix<double, 6, 1> &b)
+    inline Matrix<double, 1, 1> operator*(const Matrix<double, 1, 6> &a, const Matrix<double, 6, 1> &b)
     {
         return a[0] * b[0] +
                a[1] * b[1] +
@@ -351,7 +357,7 @@ namespace Engine
                a[5] * b[5];
     }
 
-    inline Matrix<double, 1, 1> operator*(Matrix<double, 6, 1> &a, Matrix<double, 6, 1> &b)
+    inline Matrix<double, 1, 1> operator*(const Matrix<double, 6, 1> &a, const Matrix<double, 6, 1> &b)
     {
         return a[0] * b[0] +
                a[1] * b[1] +
@@ -437,17 +443,10 @@ namespace Engine
     // hat_vec mul hat_vec
     inline Matrix<double, 3, 3> hat_mul_hat(const Matrix<double, 3, 1> &a, const Matrix<double, 3, 1> &b)
     {
-        const double x22 = -a[2] * b[2];
-        const double x21 = a[2] * b[1];
-        const double x20 = a[2] * b[0];
-        const double x11 = -a[1] * b[1];
-        const double x10 = a[1] * b[0];
-        const double x00 = -a[0] * b[0];
-
         return {
-            x22 + x11, x10, x20,
-            x10, x22 + x00, x21,
-            x20, x21, x11 + x00};
+            -a[2] * b[2] - a[1] * b[1], a[1] * b[0], a[2] * b[0],
+            a[0] * b[1], -a[2] * b[2] - a[0] * b[0], a[2] * b[1],
+            a[0] * b[2], a[1] * b[2], -a[1] * b[1] - a[0] * b[0]};
     }
 
     // transpose matrix multiply

@@ -7,3 +7,4 @@ include_directories("${PROJECT_BINARY_DIR}"
 					"${PROJECT_SOURCE_DIR}/collision/Broadphase"
 		            )
 add_library(robot STATIC robot.cpp trajectory.cpp )
+target_link_libraries(robot PUBLIC base collision)
